@@ -10,10 +10,12 @@ import { newRequestId } from './core/ids.js';
 import type { Env } from './core/types.js';
 import { CapabilityRegistry } from './kernel/capability.js';
 import { memoryCapabilities } from './kernel/capabilities/memory.js';
+import { pipelineCapabilities } from './kernel/capabilities/pipeline.js';
 import { systemCapabilities } from './kernel/capabilities/system.js';
 import { textCapabilities } from './kernel/capabilities/text.js';
 import { Kernel } from './kernel/kernel.js';
 import { createMemoryEngine } from './kernel/memory.js';
+import { PipelineEngine } from './kernel/pipeline.js';
 import { authenticate } from './middleware/auth.js';
 import { json, jsonError, notFound, preflight, type ResponseMeta } from './middleware/http.js';
 import { buildRouter, type ApiEnv } from './routes/api.js';
@@ -36,6 +38,11 @@ export function createKernel(env: Env): Kernel {
   const memory = createMemoryEngine(env.NEXUS_KV, kernel.events);
   kernel.attachMemory(memory);
   kernel.registry.registerAll(memoryCapabilities(memory));
+  // Phase 3 orchestration: pipelines chain capabilities as first-class
+  // processes and persist their run records through the memory engine.
+  const pipelines = new PipelineEngine(kernel, memory);
+  kernel.attachPipelines(pipelines);
+  kernel.registry.registerAll(pipelineCapabilities(pipelines));
   return kernel;
 }
 

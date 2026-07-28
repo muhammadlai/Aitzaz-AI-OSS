@@ -23,6 +23,7 @@ import type { KernelStore, ListOptions } from '../storage/store.js';
 import { CapabilityRegistry, type Capability } from './capability.js';
 import { EventBus } from './events.js';
 import type { MemoryEngine } from './memory.js';
+import type { PipelineEngine } from './pipeline.js';
 import { Scheduler, type SchedulerStats } from './scheduler.js';
 
 export interface KernelOptions {
@@ -64,6 +65,7 @@ export class Kernel {
   private readonly store: KernelStore;
   private readonly scheduler: Scheduler;
   private memoryEngine: MemoryEngine | null = null;
+  private pipelinesEngine: PipelineEngine | null = null;
   private readonly counters = {
     processesCreated: 0,
     processesSucceeded: 0,
@@ -102,6 +104,19 @@ export class Kernel {
       throw KernelError.internal('Memory engine is not attached to this kernel');
     }
     return this.memoryEngine;
+  }
+
+  /** Composition hook for the Phase 3 orchestration engine. */
+  attachPipelines(engine: PipelineEngine): void {
+    this.pipelinesEngine = engine;
+  }
+
+  /** The pipeline orchestration engine; throws if unattached. */
+  get pipelines(): PipelineEngine {
+    if (!this.pipelinesEngine) {
+      throw KernelError.internal('Pipeline engine is not attached to this kernel');
+    }
+    return this.pipelinesEngine;
   }
 
   /** Enforces the capability's permission tier against the calling principal. */
@@ -153,7 +168,7 @@ export class Kernel {
       data: { capability: capability.name, priority },
     });
 
-    return this.execute(record, capability);
+    return this.execute(record, capability, principal);
   }
 
   private resolveMaxAttempts(requested: number | undefined): number {
@@ -167,7 +182,11 @@ export class Kernel {
   }
 
   /** Runs the capability with bounded retries and full state persistence. */
-  private async execute(record: ProcessRecord, capability: Capability): Promise<ProcessRecord> {
+  private async execute(
+    record: ProcessRecord,
+    capability: Capability,
+    principal: Principal,
+  ): Promise<ProcessRecord> {
     const startedAtMs = Date.now();
     let current: ProcessRecord = {
       ...record,
@@ -192,6 +211,7 @@ export class Kernel {
             capability.handler(current.input, {
               processId: current.id,
               owner: current.owner,
+              privileged: principal.privileged,
               deadline,
               signal,
               log: (message, data) => {

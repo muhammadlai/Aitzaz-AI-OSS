@@ -310,6 +310,79 @@ describe('memory API (Phase 3)', () => {
   });
 });
 
+describe('pipeline API (Phase 3)', () => {
+  it('runs a public pipeline anonymously and returns the record', async () => {
+    const res = await call('/api/v1/pipelines', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: 'http-chain',
+        steps: [
+          { id: 'h1', capability: 'system.hash', input: { value: 'payload' } },
+          { id: 'h2', capability: 'system.hash', input: { value: '{{ steps.h1.result.digest }}' } },
+        ],
+      }),
+    });
+    expect(res.status).toBe(200);
+    expect(res.body.data.id).toMatch(/^pipe_/);
+    expect(res.body.data.state).toBe('succeeded');
+    expect(res.body.data.steps).toHaveLength(2);
+
+    const list = await call('/api/v1/pipelines');
+    expect(list.status).toBe(200);
+    expect(list.body.data.pipelines.some((p: { id: string }) => p.id === res.body.data.id)).toBe(true);
+
+    const fetched = await call(`/api/v1/pipelines/${res.body.data.id}`);
+    expect(fetched.status).toBe(200);
+    expect(fetched.body.data.name).toBe('http-chain');
+  });
+
+  it('authorises privileged steps against the caller', async () => {
+    const res = await call('/api/v1/pipelines', {
+      method: 'POST',
+      body: JSON.stringify({
+        steps: [{ id: 'nap', capability: 'system.sleep', input: { durationMs: 5 } }],
+      }),
+    });
+    expect(res.status).toBe(200);
+    expect(res.body.data.state).toBe('failed');
+    expect(res.body.data.steps[0].error.code).toBe('E_CAPABILITY_DENIED');
+  });
+
+  it('rejects invalid specs and reports missing runs', async () => {
+    const empty = await call('/api/v1/pipelines', {
+      method: 'POST',
+      body: JSON.stringify({ steps: [] }),
+    });
+    expect(empty.status).toBe(400);
+
+    const nested = await call('/api/v1/pipelines', {
+      method: 'POST',
+      body: JSON.stringify({ steps: [{ id: 'self', capability: 'pipeline.run' }] }),
+    });
+    expect(nested.status).toBe(400);
+
+    const missing = await call('/api/v1/pipelines/pipe_missing');
+    expect(missing.status).toBe(404);
+    expect(missing.body.error.code).toBe('E_NOT_FOUND');
+  });
+
+  it('exposes pipeline.run in the registry and via the syscall route', async () => {
+    const caps = await call('/api/v1/capabilities/pipeline.run');
+    expect(caps.status).toBe(200);
+    expect(caps.body.data.permission).toBe('public');
+
+    const syscall = await call('/api/v1/syscall', {
+      method: 'POST',
+      body: JSON.stringify({
+        capability: 'pipeline.run',
+        input: { steps: [{ id: 'e', capability: 'system.echo' }] },
+      }),
+    });
+    expect(syscall.status).toBe(201);
+    expect(syscall.body.data.result.state).toBe('succeeded');
+  });
+});
+
 describe('observability API', () => {
   it('exposes the event trail', async () => {
     await call('/api/v1/syscall', { method: 'POST', body: JSON.stringify({ capability: 'system.echo' }) });

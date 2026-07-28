@@ -11,6 +11,7 @@ import type { Principal, Priority } from '../core/types.js';
 import { isPriority } from '../core/types.js';
 import { parseJsonBody, validateObject } from '../core/validate.js';
 import type { Kernel } from '../kernel/kernel.js';
+import type { PipelineStepSpec } from '../kernel/pipeline.js';
 import { requirePrivileged } from '../middleware/auth.js';
 import { intParam } from '../middleware/http.js';
 import { Router } from './router.js';
@@ -36,6 +37,12 @@ const MEMORY_PUT_SCHEMA = {
   value: { type: 'object' as const, required: true },
   tags: { type: 'array' as const, maxItems: 8, default: [] },
   ttlMs: { type: 'integer' as const, min: 1, max: 2_592_000_000 },
+};
+
+const PIPELINE_RUN_SCHEMA = {
+  name: { type: 'string' as const, maxLength: 100 },
+  input: { type: 'object' as const, default: {} },
+  steps: { type: 'array' as const, required: true, minItems: 1, maxItems: 16 },
 };
 
 export function buildRouter(): Router<ApiEnv> {
@@ -219,6 +226,29 @@ export function buildRouter(): Router<ApiEnv> {
     }
     return { deleted: true, namespace, key };
   });
+
+  // ---- Pipelines (Phase 3) -------------------------------------------------
+  router.post('/api/v1/pipelines', async ({ request, env }) => {
+    const body = validateObject(PIPELINE_RUN_SCHEMA, await parseJsonBody(request));
+    return env.kernel.pipelines.run(
+      {
+        name: body.name as string | undefined,
+        input: body.input as Record<string, unknown>,
+        steps: body.steps as unknown as PipelineStepSpec[],
+      },
+      env.principal,
+    );
+  });
+
+  router.get('/api/v1/pipelines', async ({ env, url }) => {
+    const limit = intParam(url, 'limit', 50, 100);
+    const pipelines = await env.kernel.pipelines.listRecords(limit);
+    return { count: pipelines.length, limit, pipelines };
+  });
+
+  router.get('/api/v1/pipelines/:id', ({ env, params }) =>
+    env.kernel.pipelines.getRecord(params.id as string),
+  );
 
   return router;
 }
