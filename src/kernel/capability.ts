@@ -18,6 +18,8 @@ export interface CapabilityContext {
   processId: string;
   /** Principal that owns the process. */
   owner: string;
+  /** Whether the owning principal presented valid privileged credentials. */
+  privileged: boolean;
   /** Deadline as an epoch-millis timestamp; handlers should respect it. */
   deadline: number;
   /** Aborted when the deadline elapses or the process is cancelled. */
