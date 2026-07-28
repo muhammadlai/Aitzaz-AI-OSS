@@ -133,6 +133,57 @@ async function runSuite(base) {
     body: JSON.stringify({ capability: 'system.sleep', input: { durationMs: 5 } }),
   });
   check('privileged capability is denied anonymously', denied.status === 403, `status ${denied.status}`);
+
+  // ---- Phase 3: memory / pipelines / agents --------------------------------
+
+  const memoryDenied = await request(base, '/api/v1/memory', {
+    method: 'POST',
+    body: JSON.stringify({ namespace: 'smoke', key: 'k', value: { v: 1 } }),
+  });
+  check('memory writes require a key (403 anonymous)', memoryDenied.status === 403, `status ${memoryDenied.status}`);
+
+  const memorySearch = await request(base, '/api/v1/memory/smoke-empty/search');
+  check('memory search route reachable', memorySearch.status === 200, `status ${memorySearch.status}`);
+  check('memory search returns a structured result', memorySearch.body?.data?.count === 0);
+
+  const pipeline = await request(base, '/api/v1/pipelines', {
+    method: 'POST',
+    body: JSON.stringify({
+      name: 'smoke-chain',
+      steps: [
+        { id: 'h1', capability: 'system.hash', input: { value: 'smoke' } },
+        { id: 'h2', capability: 'system.hash', input: { value: '{{ steps.h1.result.digest }}' } },
+      ],
+    }),
+  });
+  check('POST /api/v1/pipelines returns 200', pipeline.status === 200, `status ${pipeline.status}`);
+  check('pipeline reaches succeeded', pipeline.body?.data?.state === 'succeeded');
+  check(
+    'pipeline template chaining produced digests',
+    typeof pipeline.body?.data?.steps?.[0]?.result?.digest === 'string' &&
+      typeof pipeline.body?.data?.steps?.[1]?.result?.digest === 'string' &&
+      pipeline.body.data.steps[0].result.digest !== pipeline.body.data.steps[1].result.digest,
+  );
+
+  const pipelineId = pipeline.body?.data?.id;
+  if (pipelineId) {
+    const run = await request(base, `/api/v1/pipelines/${pipelineId}`);
+    check('pipeline run record round-trips', run.status === 200 && run.body?.data?.id === pipelineId);
+  } else {
+    check('pipeline id was returned', false);
+  }
+
+  const agentDenied = await request(base, '/api/v1/agents', {
+    method: 'POST',
+    body: JSON.stringify({ goal: 'smoke', steps: [{ id: 'e', capability: 'system.echo' }] }),
+  });
+  check('agent spawn requires a key (403 anonymous)', agentDenied.status === 403, `status ${agentDenied.status}`);
+
+  const agents = await request(base, '/api/v1/agents');
+  check('GET /api/v1/agents returns 200', agents.status === 200, `status ${agents.status}`);
+
+  const missingAgent = await request(base, '/api/v1/agents/agent_missing');
+  check('unknown agent returns structured 404', missingAgent.status === 404 && missingAgent.body?.error?.code === 'E_NOT_FOUND');
 }
 
 async function main() {

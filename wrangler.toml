@@ -11,7 +11,7 @@ enabled = true
 
 [vars]
 ENVIRONMENT = "production"
-RELEASE = "0.1.0"
+RELEASE = "0.3.0"
 
 # Optional persistence. Create with:
 #   npx wrangler kv namespace create NEXUS_KV
@@ -26,4 +26,4 @@ name = "nexus-ai-os-staging"
 
 [env.staging.vars]
 ENVIRONMENT = "staging"
-RELEASE = "0.1.0"
+RELEASE = "0.3.0"

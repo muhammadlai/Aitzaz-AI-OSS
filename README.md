@@ -5,8 +5,8 @@ An AI operating system kernel that runs at the edge on Cloudflare Workers.
 Nexus models AI work the way an operating system models computation: **capabilities** are
 the syscall table, **processes** are the unit of scheduled work, a **scheduler** enforces
 admission control and deadlines, and an **event bus** produces an auditable trail of every
-state transition. The entire kernel is dependency-free TypeScript that compiles to an
-18 KiB gzipped Worker bundle.
+state transition. The entire kernel is dependency-free TypeScript that compiles to a
+28 KiB gzipped Worker bundle.
 
 ---
 
@@ -56,10 +56,10 @@ state transition. The entire kernel is dependency-free TypeScript that compiles 
 
 ```bash
 npm install
-npm test          # 58 unit + integration tests
+npm test          # 123 unit + integration tests
 npm run build     # typecheck + Worker bundle
 npm run dev       # local workerd runtime on :8787
-node scripts/smoke.mjs   # 23-check end-to-end suite
+node scripts/smoke.mjs   # 33-check end-to-end suite
 ```
 
 ---
@@ -91,6 +91,19 @@ All responses use a uniform envelope.
 | `POST` | `/api/v1/processes/:id/cancel` | key | Cancel a non-terminal process |
 | `DELETE` | `/api/v1/processes/:id` | key | Delete a process record |
 | `GET` | `/api/v1/events` | – | Kernel audit event trail |
+| `POST` | `/api/v1/memory` | key | Store a memory entry (`namespace`, `key`, `value`, `tags?`, `ttlMs?`) |
+| `GET` | `/api/v1/memory/:namespace` | – | List entries in a namespace (`?limit=`) |
+| `GET` | `/api/v1/memory/:namespace/search` | – | Lexical search (`?q=`, `?tags=`, `?limit=`) |
+| `GET` | `/api/v1/memory/:namespace/:key` | – | Read one memory entry |
+| `DELETE` | `/api/v1/memory/:namespace/:key` | key | Delete a memory entry |
+| `POST` | `/api/v1/pipelines` | –¹ | Run a pipeline; returns the terminal run record |
+| `GET` | `/api/v1/pipelines` | – | List pipeline run records (`?limit=`) |
+| `GET` | `/api/v1/pipelines/:id` | – | Read one pipeline run record |
+| `POST` | `/api/v1/agents` | key | Spawn a goal-driven agent (runs to a terminal state) |
+| `GET` | `/api/v1/agents` | – | List agent records (`?limit=`) |
+| `GET` | `/api/v1/agents/:id` | – | Read one agent record |
+| `POST` | `/api/v1/agents/:id/send` | key | Deliver a message to a running agent's inbox |
+| `POST` | `/api/v1/agents/:id/stop` | key | Cooperatively stop a running agent (owner only) |
 
 ¹ Open unless the invoked capability is itself `privileged`.
 
@@ -133,6 +146,86 @@ curl -X POST https://<your-worker>/api/v1/syscall \
 | `text.sentiment` | public | Lexicon polarity with negation handling |
 | `text.analyze` | public | Flesch reading ease, lexical diversity, reading time |
 | `text.keywords` | public | Ranked keyword extraction over stop-word-filtered term frequency |
+| `memory.put` | privileged | Store a namespaced JSON entry with optional tags and TTL |
+| `memory.get` | public | Read one memory entry |
+| `memory.search` | public | Lexical search across a namespace (key/tag/value scoring) |
+| `memory.forget` | privileged | Delete a memory entry |
+| `pipeline.run` | public² | Execute an ordered pipeline with `{{ steps.*.result.* }}` dataflow |
+| `agent.spawn` | privileged | Spawn a goal-driven agent over a bounded plan |
+| `agent.send` | privileged | Deliver an inbox message to a running agent |
+| `agent.stop` | privileged | Cooperatively stop a running agent |
+
+² Each pipeline step is individually authorised against the calling principal, so anonymous
+pipelines can only chain public capabilities.
+
+---
+
+## Phase 3 — orchestration layer
+
+Phase 3 builds three subsystems on top of the kernel: **memory** (what the OS knows),
+**pipelines** (deterministic multi-step programs), and **agents** (supervised, goal-driven
+runtimes).
+
+### Memory
+
+The durable data plane. Processes and events record what the kernel *did*; memory records
+what it *knows*. Entries are JSON objects in caller-defined namespaces, with optional tags
+and TTLs, per-namespace capacity bounds (LRU eviction), and deterministic lexical search.
+Cloudflare KV backs it in production; an isolate-local map serves dev and tests with
+identical semantics.
+
+```bash
+curl -X POST https://<your-worker>/api/v1/memory \
+  -H "Authorization: Bearer $NEXUS_API_KEY" -H 'content-type: application/json' \
+  -d '{ "namespace": "docs", "key": "release-plan",
+        "value": { "title": "Release plan", "freeze": true }, "tags": ["planning"] }'
+
+curl "https://<your-worker>/api/v1/memory/docs/search?q=freeze&tags=planning"
+```
+
+### Pipelines
+
+A pipeline is an ordered list of steps; each step invokes a capability as a first-class
+kernel process — authorised, schema-validated, deadline-enforced, retried and audited like
+a direct syscall. Steps read earlier results through `{{ input.* }}` and
+`{{ steps.<id>.result.* }}` templates. `onError: "stop"` (default) halts at the first
+failure (`failed`); `onError: "continue"` proceeds (`partial` when anything failed).
+Pipelines cannot nest, so execution depth is statically bounded at two. Run records persist
+through memory (namespace `pipelines`).
+
+```jsonc
+// POST /api/v1/pipelines
+{
+  "name": "double-hash",
+  "steps": [
+    { "id": "h1", "capability": "system.hash", "input": { "value": "genesis" } },
+    { "id": "h2", "capability": "system.hash", "input": { "value": "{{ steps.h1.result.digest }}" } }
+  ]
+}
+```
+
+### Agents
+
+An agent owns a **goal** and a **plan** (≤8 steps) and runs a deterministic control loop:
+each iteration drains its inbox, executes the plan through the pipeline engine, and retries
+within a hard iteration budget (≤8). Inter-agent (and operator-to-agent) communication is
+**messages, not shared memory** — bounded inboxes (32) delivered into the next iteration
+through a reserved `agent` envelope (`{ id, goal, iteration, inbox }`). Stops are
+cooperative and owner-only. Records persist through memory (namespace `agents`).
+
+```jsonc
+// POST /api/v1/agents   (privileged)
+{
+  "goal": "hash the seed and store the digest",
+  "steps": [
+    { "id": "h", "capability": "system.hash", "input": { "value": "genesis" } },
+    { "id": "remember", "capability": "memory.put",
+      "input": { "namespace": "agents-out", "key": "digest",
+                 "value": { "digest": "{{ steps.h.result.digest }}" } } }
+  ],
+  "maxIterations": 3
+}
+```
 
 ### Adding a capability
 
