@@ -40,6 +40,7 @@ export const newProcessId = (now?: number): string => sortableId('proc', now);
 export const newTaskId = (now?: number): string => sortableId('task', now);
 export const newRequestId = (now?: number): string => sortableId('req', now);
 export const newEventId = (now?: number): string => sortableId('evt', now);
+export const newMemoryId = (now?: number): string => sortableId('mem', now);
 
 /** Constant-time string comparison, used for secret material. */
 export function timingSafeEqual(a: string, b: string): boolean {

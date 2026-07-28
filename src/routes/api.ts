@@ -30,6 +30,14 @@ const SYSCALL_SCHEMA = {
 
 const VALID_STATES = ['pending', 'running', 'succeeded', 'failed', 'cancelled'];
 
+const MEMORY_PUT_SCHEMA = {
+  namespace: { type: 'string' as const, required: true, minLength: 1, maxLength: 63 },
+  key: { type: 'string' as const, required: true, minLength: 1, maxLength: 127 },
+  value: { type: 'object' as const, required: true },
+  tags: { type: 'array' as const, maxItems: 8, default: [] },
+  ttlMs: { type: 'integer' as const, min: 1, max: 2_592_000_000 },
+};
+
 export function buildRouter(): Router<ApiEnv> {
   const router = new Router<ApiEnv>();
 
@@ -150,6 +158,66 @@ export function buildRouter(): Router<ApiEnv> {
     const limit = intParam(url, 'limit', 50, 200);
     const events = await env.kernel.events.list(limit);
     return { count: events.length, limit, events };
+  });
+
+  // ---- Memory (Phase 3) ----------------------------------------------------
+  router.post('/api/v1/memory', async ({ request, env }) => {
+    requirePrivileged(env.principal);
+    const body = validateObject(MEMORY_PUT_SCHEMA, await parseJsonBody(request));
+    const entry = await env.kernel.memory.put({
+      namespace: body.namespace as string,
+      key: body.key as string,
+      value: body.value as Record<string, unknown>,
+      tags: body.tags as string[],
+      ttlMs: body.ttlMs as number | undefined,
+      owner: env.principal.id,
+    });
+    return { stored: true, entry };
+  });
+
+  router.get('/api/v1/memory/:namespace', async ({ env, params, url }) => {
+    const limit = intParam(url, 'limit', 50, 100);
+    const entries = await env.kernel.memory.list(params.namespace as string, limit);
+    return { count: entries.length, limit, entries };
+  });
+
+  // Literal "search" segment registered before ":key" so the literal wins.
+  router.get('/api/v1/memory/:namespace/search', async ({ env, params, url }) => {
+    const limit = intParam(url, 'limit', 25, 100);
+    const tagsParam = url.searchParams.get('tags');
+    const results = await env.kernel.memory.search({
+      namespace: params.namespace as string,
+      query: url.searchParams.get('q') ?? undefined,
+      tags: tagsParam
+        ? tagsParam
+            .split(',')
+            .map((tag) => tag.trim())
+            .filter((tag) => tag.length > 0)
+        : undefined,
+      limit,
+    });
+    return { count: results.length, limit, results };
+  });
+
+  router.get('/api/v1/memory/:namespace/:key', async ({ env, params }) => {
+    const namespace = params.namespace as string;
+    const key = params.key as string;
+    const entry = await env.kernel.memory.get(namespace, key);
+    if (!entry) {
+      throw KernelError.notFound(`No memory "${key}" in namespace "${namespace}"`, { namespace, key });
+    }
+    return entry;
+  });
+
+  router.delete('/api/v1/memory/:namespace/:key', async ({ env, params }) => {
+    requirePrivileged(env.principal);
+    const namespace = params.namespace as string;
+    const key = params.key as string;
+    const deleted = await env.kernel.memory.forget(namespace, key, env.principal.id);
+    if (!deleted) {
+      throw KernelError.notFound(`No memory "${key}" in namespace "${namespace}"`, { namespace, key });
+    }
+    return { deleted: true, namespace, key };
   });
 
   return router;
