@@ -1,0 +1,29 @@
+#:schema node_modules/wrangler/config-schema.json
+name = "nexus-ai-os"
+main = "src/index.ts"
+compatibility_date = "2025-07-01"
+compatibility_flags = ["nodejs_compat"]
+
+workers_dev = true
+
+[observability]
+enabled = true
+
+[vars]
+ENVIRONMENT = "production"
+RELEASE = "0.1.0"
+
+# Optional persistence. Create with:
+#   npx wrangler kv namespace create NEXUS_KV
+# then paste the returned id below and uncomment the block. Without it the
+# kernel transparently falls back to isolate-local storage.
+# [[kv_namespaces]]
+# binding = "NEXUS_KV"
+# id = "<your-kv-namespace-id>"
+
+[env.staging]
+name = "nexus-ai-os-staging"
+
+[env.staging.vars]
+ENVIRONMENT = "staging"
+RELEASE = "0.1.0"
