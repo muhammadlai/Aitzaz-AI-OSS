@@ -198,8 +198,22 @@ X-API-Key: <NEXUS_API_KEY>
 
 ## Deployment
 
-Deployment is automated: pushing to `main` runs `.github/workflows/deploy.yml`, which
-typechecks, tests, deploys with `wrangler`, and re-runs the smoke suite against production.
+### Activating the GitHub workflows (one-time, 10 seconds)
+
+The CI and deploy workflows live in [`ci/github-workflows/`](ci/github-workflows). They ship
+outside `.github/` because the automation token used to create this branch does not hold the
+GitHub `workflows` permission scope. Activate them with:
+
+```bash
+mkdir -p .github/workflows
+git mv ci/github-workflows/ci.yml     .github/workflows/ci.yml
+git mv ci/github-workflows/deploy.yml .github/workflows/deploy.yml
+git commit -m "ci: activate GitHub Actions workflows" && git push
+```
+
+Once moved, pushing to `main` runs `deploy.yml`, which typechecks, tests, deploys with
+`wrangler`, and re-runs the smoke suite against production. Every push and PR runs `ci.yml`
+(typecheck → test → build → smoke).
 
 Required repository secrets:
 
