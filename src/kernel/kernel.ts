@@ -20,6 +20,7 @@ import {
 } from '../core/types.js';
 import { validateObject } from '../core/validate.js';
 import type { KernelStore, ListOptions } from '../storage/store.js';
+import type { AgentRuntime } from './agents.js';
 import { CapabilityRegistry, type Capability } from './capability.js';
 import { EventBus } from './events.js';
 import type { MemoryEngine } from './memory.js';
@@ -66,6 +67,7 @@ export class Kernel {
   private readonly scheduler: Scheduler;
   private memoryEngine: MemoryEngine | null = null;
   private pipelinesEngine: PipelineEngine | null = null;
+  private agentsRuntime: AgentRuntime | null = null;
   private readonly counters = {
     processesCreated: 0,
     processesSucceeded: 0,
@@ -117,6 +119,19 @@ export class Kernel {
       throw KernelError.internal('Pipeline engine is not attached to this kernel');
     }
     return this.pipelinesEngine;
+  }
+
+  /** Composition hook for the Phase 3 multi-agent runtime. */
+  attachAgents(runtime: AgentRuntime): void {
+    this.agentsRuntime = runtime;
+  }
+
+  /** The multi-agent runtime; throws if unattached. */
+  get agents(): AgentRuntime {
+    if (!this.agentsRuntime) {
+      throw KernelError.internal('Agent runtime is not attached to this kernel');
+    }
+    return this.agentsRuntime;
   }
 
   /** Enforces the capability's permission tier against the calling principal. */

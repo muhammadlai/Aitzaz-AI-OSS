@@ -383,6 +383,77 @@ describe('pipeline API (Phase 3)', () => {
   });
 });
 
+describe('agent API (Phase 3)', () => {
+  const ECHO_STEP = { id: 'ping', capability: 'system.echo', input: { payload: { ok: true } } };
+
+  it('requires a privileged key to spawn agents', async () => {
+    const res = await call('/api/v1/agents', {
+      method: 'POST',
+      body: JSON.stringify({ goal: 'anonymous attempt', steps: [ECHO_STEP] }),
+    });
+    expect(res.status).toBe(403);
+    expect(res.body.error.code).toBe('E_FORBIDDEN');
+  });
+
+  it('spawns an agent with a key and exposes it publicly', async () => {
+    const spawned = await call('/api/v1/agents', {
+      method: 'POST',
+      key: API_KEY,
+      body: JSON.stringify({ goal: 'http agent', name: 'webby', steps: [ECHO_STEP], maxIterations: 2 }),
+    });
+    expect(spawned.status).toBe(200);
+    expect(spawned.body.data.id).toMatch(/^agent_/);
+    expect(spawned.body.data.state).toBe('succeeded');
+    expect(spawned.body.data.iterations).toHaveLength(1);
+
+    const list = await call('/api/v1/agents');
+    expect(list.status).toBe(200);
+    expect(list.body.data.agents.some((a: { id: string }) => a.id === spawned.body.data.id)).toBe(true);
+
+    const fetched = await call(`/api/v1/agents/${spawned.body.data.id}`);
+    expect(fetched.status).toBe(200);
+    expect(fetched.body.data.goal).toBe('http agent');
+
+    // Terminal agents reject further control-plane traffic.
+    const send = await call(`/api/v1/agents/${spawned.body.data.id}/send`, {
+      method: 'POST',
+      key: API_KEY,
+      body: JSON.stringify({ content: 'anyone there?' }),
+    });
+    expect(send.status).toBe(409);
+    expect(send.body.error.code).toBe('E_PROCESS_STATE');
+
+    const stop = await call(`/api/v1/agents/${spawned.body.data.id}/stop`, { method: 'POST', key: API_KEY });
+    expect(stop.status).toBe(409);
+  });
+
+  it('validates spawn input and reports missing agents', async () => {
+    const invalid = await call('/api/v1/agents', {
+      method: 'POST',
+      key: API_KEY,
+      body: JSON.stringify({ steps: [ECHO_STEP] }),
+    });
+    expect(invalid.status).toBe(400);
+    expect(invalid.body.error.code).toBe('E_BAD_REQUEST');
+
+    const deniedSend = await call('/api/v1/agents/agent_missing/send', {
+      method: 'POST',
+      body: JSON.stringify({ content: 'hi' }),
+    });
+    expect(deniedSend.status).toBe(403); // control-plane routes stay privileged
+
+    const missing = await call('/api/v1/agents/agent_missing');
+    expect(missing.status).toBe(404);
+    expect(missing.body.error.code).toBe('E_NOT_FOUND');
+  });
+
+  it('exposes the agent syscalls in the registry', async () => {
+    const res = await call('/api/v1/capabilities/agent.spawn');
+    expect(res.status).toBe(200);
+    expect(res.body.data.permission).toBe('privileged');
+  });
+});
+
 describe('observability API', () => {
   it('exposes the event trail', async () => {
     await call('/api/v1/syscall', { method: 'POST', body: JSON.stringify({ capability: 'system.echo' }) });

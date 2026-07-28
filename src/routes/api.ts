@@ -45,6 +45,19 @@ const PIPELINE_RUN_SCHEMA = {
   steps: { type: 'array' as const, required: true, minItems: 1, maxItems: 16 },
 };
 
+const AGENT_SPAWN_SCHEMA = {
+  goal: { type: 'string' as const, required: true, minLength: 1, maxLength: 500 },
+  name: { type: 'string' as const, maxLength: 100 },
+  steps: { type: 'array' as const, required: true, minItems: 1, maxItems: 8 },
+  input: { type: 'object' as const, default: {} },
+  maxIterations: { type: 'integer' as const, min: 1, max: 8 },
+};
+
+const AGENT_SEND_SCHEMA = {
+  content: { type: 'string' as const, required: true, minLength: 1, maxLength: 4000 },
+  from: { type: 'string' as const, maxLength: 64, default: 'api' },
+};
+
 export function buildRouter(): Router<ApiEnv> {
   const router = new Router<ApiEnv>();
 
@@ -249,6 +262,46 @@ export function buildRouter(): Router<ApiEnv> {
   router.get('/api/v1/pipelines/:id', ({ env, params }) =>
     env.kernel.pipelines.getRecord(params.id as string),
   );
+
+  // ---- Agents (Phase 3) ----------------------------------------------------
+  router.post('/api/v1/agents', async ({ request, env }) => {
+    requirePrivileged(env.principal);
+    const body = validateObject(AGENT_SPAWN_SCHEMA, await parseJsonBody(request));
+    return env.kernel.agents.spawn(
+      {
+        goal: body.goal as string,
+        name: body.name as string | undefined,
+        steps: body.steps as unknown as PipelineStepSpec[],
+        input: body.input as Record<string, unknown>,
+        maxIterations: body.maxIterations as number | undefined,
+      },
+      env.principal,
+    );
+  });
+
+  router.get('/api/v1/agents', async ({ env, url }) => {
+    const limit = intParam(url, 'limit', 50, 100);
+    const agents = await env.kernel.agents.list(limit);
+    return { count: agents.length, limit, agents };
+  });
+
+  router.get('/api/v1/agents/:id', ({ env, params }) => env.kernel.agents.get(params.id as string));
+
+  router.post('/api/v1/agents/:id/send', async ({ request, env, params }) => {
+    requirePrivileged(env.principal);
+    const body = validateObject(AGENT_SEND_SCHEMA, await parseJsonBody(request));
+    const message = await env.kernel.agents.sendMessage(params.id as string, {
+      from: body.from as string,
+      content: body.content as string,
+    });
+    return { delivered: true, message };
+  });
+
+  router.post('/api/v1/agents/:id/stop', async ({ env, params }) => {
+    requirePrivileged(env.principal);
+    const record = await env.kernel.agents.stop(params.id as string, env.principal);
+    return { stopped: true, agent: record };
+  });
 
   return router;
 }
