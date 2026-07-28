@@ -9,9 +9,11 @@
 import { newRequestId } from './core/ids.js';
 import type { Env } from './core/types.js';
 import { CapabilityRegistry } from './kernel/capability.js';
+import { memoryCapabilities } from './kernel/capabilities/memory.js';
 import { systemCapabilities } from './kernel/capabilities/system.js';
 import { textCapabilities } from './kernel/capabilities/text.js';
 import { Kernel } from './kernel/kernel.js';
+import { createMemoryEngine } from './kernel/memory.js';
 import { authenticate } from './middleware/auth.js';
 import { json, jsonError, notFound, preflight, type ResponseMeta } from './middleware/http.js';
 import { buildRouter, type ApiEnv } from './routes/api.js';
@@ -23,12 +25,18 @@ export function createRegistry(): CapabilityRegistry {
 }
 
 export function createKernel(env: Env): Kernel {
-  return new Kernel({
+  const kernel = new Kernel({
     store: createStore(env.NEXUS_KV),
     registry: createRegistry(),
     release: env.RELEASE ?? '0.1.0',
     environment: env.ENVIRONMENT ?? 'development',
   });
+  // Phase 3 data plane: memory engine + its syscalls, composed after the
+  // kernel exists so the capabilities close over the live engine.
+  const memory = createMemoryEngine(env.NEXUS_KV, kernel.events);
+  kernel.attachMemory(memory);
+  kernel.registry.registerAll(memoryCapabilities(memory));
+  return kernel;
 }
 
 /**

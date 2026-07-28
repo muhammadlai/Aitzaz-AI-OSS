@@ -22,6 +22,7 @@ import { validateObject } from '../core/validate.js';
 import type { KernelStore, ListOptions } from '../storage/store.js';
 import { CapabilityRegistry, type Capability } from './capability.js';
 import { EventBus } from './events.js';
+import type { MemoryEngine } from './memory.js';
 import { Scheduler, type SchedulerStats } from './scheduler.js';
 
 export interface KernelOptions {
@@ -62,6 +63,7 @@ export class Kernel {
 
   private readonly store: KernelStore;
   private readonly scheduler: Scheduler;
+  private memoryEngine: MemoryEngine | null = null;
   private readonly counters = {
     processesCreated: 0,
     processesSucceeded: 0,
@@ -84,6 +86,22 @@ export class Kernel {
 
   metrics(): KernelMetrics {
     return { ...this.counters, scheduler: this.scheduler.stats() };
+  }
+
+  /**
+   * Composition hook for the Phase 3 data plane. The composition root attaches
+   * the memory engine after construction so capabilities can close over it.
+   */
+  attachMemory(engine: MemoryEngine): void {
+    this.memoryEngine = engine;
+  }
+
+  /** The kernel memory engine; throws if the composition root did not attach one. */
+  get memory(): MemoryEngine {
+    if (!this.memoryEngine) {
+      throw KernelError.internal('Memory engine is not attached to this kernel');
+    }
+    return this.memoryEngine;
   }
 
   /** Enforces the capability's permission tier against the calling principal. */

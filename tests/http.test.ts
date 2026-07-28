@@ -212,6 +212,104 @@ describe('process API', () => {
   });
 });
 
+describe('memory API (Phase 3)', () => {
+  it('requires a privileged key to write memory', async () => {
+    const res = await call('/api/v1/memory', {
+      method: 'POST',
+      body: JSON.stringify({ namespace: 'http-mem', key: 'k1', value: { v: 1 } }),
+    });
+    expect(res.status).toBe(403);
+    expect(res.body.error.code).toBe('E_FORBIDDEN');
+  });
+
+  it('writes and reads memory round trip with a key', async () => {
+    const stored = await call('/api/v1/memory', {
+      method: 'POST',
+      key: API_KEY,
+      body: JSON.stringify({
+        namespace: 'http-mem',
+        key: 'k1',
+        value: { color: 'green' },
+        tags: ['prefs'],
+      }),
+    });
+    expect(stored.status).toBe(200);
+    expect(stored.body.data.stored).toBe(true);
+    expect(stored.body.data.entry.id).toMatch(/^mem_/);
+
+    const fetched = await call('/api/v1/memory/http-mem/k1');
+    expect(fetched.status).toBe(200);
+    expect(fetched.body.data.value).toEqual({ color: 'green' });
+
+    const list = await call('/api/v1/memory/http-mem');
+    expect(list.status).toBe(200);
+    expect(list.body.data.count).toBeGreaterThanOrEqual(1);
+  });
+
+  it('404s for missing entries and validates the body', async () => {
+    const missing = await call('/api/v1/memory/http-mem/definitely-missing');
+    expect(missing.status).toBe(404);
+    expect(missing.body.error.code).toBe('E_NOT_FOUND');
+
+    const invalid = await call('/api/v1/memory', {
+      method: 'POST',
+      key: API_KEY,
+      body: JSON.stringify({ namespace: 'http-mem', key: 'k2' }),
+    });
+    expect(invalid.status).toBe(400);
+  });
+
+  it('searches a namespace via the literal search route', async () => {
+    await call('/api/v1/memory', {
+      method: 'POST',
+      key: API_KEY,
+      body: JSON.stringify({
+        namespace: 'http-search',
+        key: 'ops-runbook',
+        value: { body: 'restart the edge scheduler first' },
+        tags: ['ops'],
+      }),
+    });
+    const hits = await call('/api/v1/memory/http-search/search?q=scheduler&tags=ops');
+    expect(hits.status).toBe(200);
+    expect(hits.body.data.count).toBe(1);
+    expect(hits.body.data.results[0].entry.key).toBe('ops-runbook');
+
+    // The literal "search" segment must not be shadowed by the :key route.
+    const empty = await call('/api/v1/memory/http-empty/search');
+    expect(empty.status).toBe(200);
+    expect(empty.body.data.count).toBe(0);
+  });
+
+  it('deletes entries with a key and rejects anonymous deletes', async () => {
+    await call('/api/v1/memory', {
+      method: 'POST',
+      key: API_KEY,
+      body: JSON.stringify({ namespace: 'http-del', key: 'tmp', value: {} }),
+    });
+    const denied = await call('/api/v1/memory/http-del/tmp', { method: 'DELETE' });
+    expect(denied.status).toBe(403);
+
+    const deleted = await call('/api/v1/memory/http-del/tmp', { method: 'DELETE', key: API_KEY });
+    expect(deleted.status).toBe(200);
+    expect(deleted.body.data.deleted).toBe(true);
+    expect((await call('/api/v1/memory/http-del/tmp')).status).toBe(404);
+  });
+
+  it('exposes the memory syscalls in the capability registry', async () => {
+    const res = await call('/api/v1/capabilities');
+    const names = res.body.data.capabilities.map((c: { name: string }) => c.name);
+    expect(names).toContain('memory.put');
+    expect(names).toContain('memory.get');
+    expect(names).toContain('memory.search');
+    expect(names).toContain('memory.forget');
+
+    const descriptor = await call('/api/v1/capabilities/memory.put');
+    expect(descriptor.status).toBe(200);
+    expect(descriptor.body.data.permission).toBe('privileged');
+  });
+});
+
 describe('observability API', () => {
   it('exposes the event trail', async () => {
     await call('/api/v1/syscall', { method: 'POST', body: JSON.stringify({ capability: 'system.echo' }) });
