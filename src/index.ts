@@ -8,7 +8,9 @@
 
 import { newRequestId } from './core/ids.js';
 import type { Env } from './core/types.js';
+import { AgentRuntime } from './kernel/agents.js';
 import { CapabilityRegistry } from './kernel/capability.js';
+import { agentCapabilities } from './kernel/capabilities/agents.js';
 import { memoryCapabilities } from './kernel/capabilities/memory.js';
 import { pipelineCapabilities } from './kernel/capabilities/pipeline.js';
 import { systemCapabilities } from './kernel/capabilities/system.js';
@@ -43,6 +45,11 @@ export function createKernel(env: Env): Kernel {
   const pipelines = new PipelineEngine(kernel, memory);
   kernel.attachPipelines(pipelines);
   kernel.registry.registerAll(pipelineCapabilities(pipelines));
+  // Phase 3 multi-agent runtime: goal-driven agents iterate their plan
+  // through the pipeline engine under a hard iteration budget.
+  const agents = new AgentRuntime(kernel, pipelines, memory);
+  kernel.attachAgents(agents);
+  kernel.registry.registerAll(agentCapabilities(agents));
   return kernel;
 }
 
